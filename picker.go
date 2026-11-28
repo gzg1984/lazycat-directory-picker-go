@@ -13,10 +13,10 @@ import (
 )
 
 type Config struct {
-	InternalRoot          string
-	ExternalRoot          string
-	ExcludedExternalDirs  []string
-	RoutePrefix           string
+	InternalRoot         string
+	ExternalRoot         string
+	ExcludedExternalDirs []string
+	RoutePrefix          string
 }
 
 type Picker struct {
@@ -77,6 +77,9 @@ func (p *Picker) ListOptions(c *gin.Context) {
 	internalValue := strings.TrimSpace(c.Query("internal"))
 	internal := internalValue == "" || internalValue == "true" || internalValue == "1"
 	externalDeviceName := strings.TrimSpace(c.Query("external_device_name"))
+	includeFiles := strings.TrimSpace(c.Query("include_files")) == "true" ||
+		strings.TrimSpace(c.Query("include_files")) == "1"
+	extensions := parseExtensionFilter(c.Query("extensions"))
 
 	dir, err := normalizeBrowseRelativePath(c.Query("dir"))
 	if err != nil {
@@ -126,12 +129,28 @@ func (p *Picker) ListOptions(c *gin.Context) {
 
 	folders := make([]Entry, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		info, err := entry.Info()
+		if err != nil {
 			continue
 		}
-		folders = append(folders, Entry{Name: entry.Name(), IsDir: true})
+		if entry.IsDir() {
+			folders = append(folders, Entry{Name: entry.Name(), IsDir: true})
+			continue
+		}
+		if !includeFiles {
+			continue
+		}
+		if len(extensions) > 0 && !extensionAllowed(entry.Name(), extensions) {
+			continue
+		}
+		folders = append(folders, Entry{Name: entry.Name(), IsDir: false, Size: info.Size()})
 	}
-	sort.Slice(folders, func(i, j int) bool { return folders[i].Name < folders[j].Name })
+	sort.Slice(folders, func(i, j int) bool {
+		if folders[i].IsDir != folders[j].IsDir {
+			return folders[i].IsDir
+		}
+		return strings.ToLower(folders[i].Name) < strings.ToLower(folders[j].Name)
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"dir":                  dir,
@@ -139,6 +158,38 @@ func (p *Picker) ListOptions(c *gin.Context) {
 		"external_device_name": externalDeviceName,
 		"entries":              folders,
 	})
+}
+
+func parseExtensionFilter(value string) []string {
+	value = strings.TrimSpace(strings.ToLower(value))
+	if value == "" {
+		return nil
+	}
+	raw := strings.Split(value, ",")
+	extensions := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, item := range raw {
+		item = strings.TrimPrefix(strings.TrimSpace(strings.ToLower(item)), ".")
+		if item == "" {
+			continue
+		}
+		if _, exists := seen[item]; exists {
+			continue
+		}
+		seen[item] = struct{}{}
+		extensions = append(extensions, item)
+	}
+	return extensions
+}
+
+func extensionAllowed(name string, extensions []string) bool {
+	extension := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
+	for _, allowed := range extensions {
+		if extension == allowed {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeBrowseRelativePath(value string) (string, error) {

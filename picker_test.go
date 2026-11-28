@@ -55,3 +55,34 @@ func TestRejectsPathTraversal(t *testing.T) {
 		t.Fatalf("status = %d, want 400", response.Code)
 	}
 }
+
+func TestListFilesWithExtensionFilter(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "ubuntu.iso"), []byte("iso"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := gin.New()
+	New(Config{InternalRoot: root, ExternalRoot: t.TempDir()}).Register(engine)
+
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/directory-picker/options?internal=true&include_files=true&extensions=iso", nil)
+	engine.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	var body struct {
+		Entries []Entry `json:"entries"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Entries) != 1 || body.Entries[0].Name != "ubuntu.iso" || body.Entries[0].IsDir {
+		t.Fatalf("unexpected entries: %+v", body.Entries)
+	}
+}
